@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZEROCHAT connection test</title>
+<style>
+  body { background:#000; color:#f2efe8; font:15px/1.5 system-ui,sans-serif; max-width:560px; margin:0 auto; padding:16px; }
+  button { width:100%; min-height:48px; margin:6px 0; background:#000; color:#f2efe8; border:1px solid #444; border-radius:24px; font:inherit; }
+  textarea { width:100%; box-sizing:border-box; background:#000; color:#8c8a85; border:1px solid #333; font:11px monospace; word-break:break-all; }
+  pre { white-space:pre-wrap; color:#b5b2ab; font-size:12px; }
+  #state { font-size:18px; border-block:1px solid #333; padding:10px 0; }
+</style>
+</head>
+<body>
+<h3>ZEROCHAT connection test</h3>
+<p>No server, no STUN. Sends only a test ping. The codes contain your IP addresses, so share them only between your own devices.</p>
+<div id="state">Not connected</div>
+
+<p><b>Device A</b></p>
+<button id="offer">1. Create offer</button>
+
+<p><b>Code from this device</b> (send it to the other one)</p>
+<textarea id="out" rows="5" readonly></textarea>
+<button id="copy">Copy code</button>
+
+<p><b>Code from the other device</b></p>
+<textarea id="in" rows="5"></textarea>
+<button id="apply">Use this code</button>
+<button id="reset">Start again</button>
+
+<pre id="log"></pre>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const log = (text) => { $('log').textContent += text + '\n'; };
+const state = (text) => { $('state').textContent = text; };
+let pc, channel, pingSent;
+
+function newPeer() {
+  pc?.close();
+  pc = new RTCPeerConnection({ iceServers: [] });
+  pc.oniceconnectionstatechange = () => {
+    log('ICE: ' + pc.iceConnectionState);
+    if (['failed', 'disconnected', 'closed'].includes(pc.iceConnectionState)) {
+      state('Not connected (' + pc.iceConnectionState + ')');
+    }
+  };
+}
+
+function wire(ch) {
+  channel = ch;
+  ch.onopen = () => { pingSent = performance.now(); ch.send('ping'); };
+  ch.onclose = () => state('Not connected (closed)');
+  ch.onmessage = (event) => {
+    if (event.data === 'ping') ch.send('pong');
+    else if (event.data === 'pong') {
+      state('CONNECTED: reply received in ' + Math.round(performance.now() - pingSent) + ' ms');
+    }
+  };
+}
+
+function describe(address) {
+  if (address.endsWith('.local')) return 'hidden local name (.local)';
+  if (address.includes(':')) return /^[23]/.test(address) ? 'public IPv6' : 'local IPv6';
+  if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(address)) return 'private IPv4';
+  if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(address)) return 'carrier NAT IPv4';
+  return 'other IPv4';
+}
+
+function gathered() {
+  return new Promise((resolve) => {
+    const done = () => { if (pc.iceGatheringState === 'complete') resolve(); };
+    pc.addEventListener('icegatheringstatechange', done);
+    setTimeout(resolve, 5000);
+    done();
+  });
+}
+
+async function publish() {
+  await gathered();
+  const { type, sdp } = pc.localDescription;
+  const kinds = sdp.split('\n').filter((l) => l.startsWith('a=candidate:')).map((l) => describe(l.split(' ')[4]));
+  log('Addresses this device offers: ' + (kinds.join(', ') || 'NONE'));
+  if (!kinds.length) {
+    $('out').value = '';
+    throw new Error('No network address available, so this code would not work. Open this file directly in Chrome (not in a preview), turn off any VPN, and start again.');
+  }
+  $('out').value = btoa(JSON.stringify({ type, sdp }));
+}
+
+const run = (action) => async () => {
+  try { await action(); } catch (error) { log('Error: ' + error.message); }
+};
+
+$('offer').onclick = run(async () => {
+  newPeer();
+  wire(pc.createDataChannel('test'));
+  await pc.setLocalDescription(await pc.createOffer());
+  await publish();
+  state('Offer ready. Waiting for the answer.');
+});
+
+$('apply').onclick = run(async () => {
+  let remote;
+  try { remote = JSON.parse(atob($('in').value.replace(/\s+/g, ''))); }
+  catch { throw new Error('That code is incomplete or damaged.'); }
+  if (remote.type === 'offer') {
+    newPeer();
+    pc.ondatachannel = (event) => wire(event.channel);
+    await pc.setRemoteDescription(remote);
+    await pc.setLocalDescription(await pc.createAnswer());
+    await publish();
+    state('Answer ready. Send it back to device A.');
+  } else {
+    if (!pc || pc.signalingState !== 'have-local-offer') throw new Error('Create an offer on this device first.');
+    await pc.setRemoteDescription(remote);
+    state('Trying to connect…');
+  }
+});
+
+$('copy').onclick = run(async () => {
+  $('out').select();
+  if (!$('out').value) throw new Error('There is no code yet.');
+  try { await navigator.clipboard.writeText($('out').value); }
+  catch {
+    if (!document.execCommand('copy')) throw new Error('Copy is blocked. Press and hold the code, then choose Select all and Copy.');
+  }
+  log('Copied');
+});
+
+$('reset').onclick = () => location.reload();
+</script>
+</body>
+</html>
